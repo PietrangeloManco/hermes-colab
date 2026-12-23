@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
 import os
 import threading
@@ -47,6 +48,25 @@ def _settings() -> dict[str, Any]:
     return {key: values.get(key, default) for key, default in DEFAULTS.items()}
 
 
+@contextlib.contextmanager
+def _profile_scope(home: Any) -> Iterator[None]:
+    """Bind *home* and its secrets on a thread no chat turn scoped: with only the home override,
+    ``get_secret`` fails closed in a process that hosts several profiles."""
+    try:
+        from agent.runtime_scope import bind_profile_scope
+    except ImportError:  # pragma: no cover - older cores have no profile scopes
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        token = set_hermes_home_override(home)
+        try:
+            yield
+        finally:
+            reset_hermes_home_override(token)
+        return
+    with bind_profile_scope(home):
+        yield
+
+
 class Service:
     """One per Hermes process and profile: run store, supervisor thread and tool handlers.
 
@@ -54,19 +74,10 @@ class Service:
     """
 
     def __init__(self) -> None:
-        from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+        from hermes_constants import get_hermes_home
         from plugins.plugin_storage import plugin_data_dir
 
         home = get_hermes_home()
-
-        @contextlib.contextmanager
-        def home_scope() -> Iterator[None]:
-            token = set_hermes_home_override(home)
-            try:
-                yield
-            finally:
-                reset_hermes_home_override(token)
-
         self.home = home
         self.store = Store(plugin_data_dir(PLUGIN_ID) / "runs.db")
         self.inject: Callable[..., bool] | None = None
@@ -74,7 +85,7 @@ class Service:
         self.surface: Callable[[], str] = lambda: ""
         paths = PathPolicy(lambda: home)
         self.supervisor = Supervisor(self.store, settings=_settings, on_final=self._on_final, paths=paths)
-        self.thread = SupervisorThread(self.supervisor, home_scope=home_scope)
+        self.thread = SupervisorThread(self.supervisor, home_scope=functools.partial(_profile_scope, home))
         self.tools = Tools(store=self.store, supervisor=self.supervisor, ensure_supervisor=self.thread.ensure_running,
                            settings=_settings, cwd=lambda: self.cwd(), env=_secret, surface=lambda: self.surface(),
                            paths=paths)
