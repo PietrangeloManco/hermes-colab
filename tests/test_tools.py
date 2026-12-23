@@ -415,6 +415,29 @@ def test_new_run_wakes_a_standby_supervisor_at_once(tmp_path):
         thread.stop()
 
 
+def test_supervisor_thread_scope_binds_the_profile_secrets(tmp_path, monkeypatch):
+    """A home override alone leaves get_secret failing closed in a multi-profile process."""
+    import contextlib
+    import sys
+    import types
+
+    from hermes_colab import _profile_scope
+
+    bound = []
+
+    @contextlib.contextmanager
+    def bind_profile_scope(home):
+        bound.append(home)
+        yield
+
+    runtime_scope = types.ModuleType("agent.runtime_scope")
+    runtime_scope.bind_profile_scope = bind_profile_scope
+    monkeypatch.setitem(sys.modules, "agent", types.ModuleType("agent"))
+    monkeypatch.setitem(sys.modules, "agent.runtime_scope", runtime_scope)
+    with _profile_scope(tmp_path):
+        assert bound == [tmp_path]
+
+
 def test_finish_notice_shows_the_outputs_folder_under_home_as_tilde(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / "a.py").write_text("x")
