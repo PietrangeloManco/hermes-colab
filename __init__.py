@@ -37,6 +37,15 @@ def _secret(name: str):
         return None
 
 
+def _session_key() -> str:
+    """Route key of the calling chat, ``""`` outside one or on a core without it."""
+    try:
+        from gateway.session_context import bound_session_key
+    except ImportError:  # pragma: no cover - older cores: the session id is the key
+        return ""
+    return bound_session_key()
+
+
 def _settings() -> dict[str, Any]:
     """``plugins.entries.hermes-colab.settings`` over the defaults, read fresh so edits apply live."""
     values: dict[str, Any] = {}
@@ -88,6 +97,7 @@ class Service:
         self.thread = SupervisorThread(self.supervisor, home_scope=functools.partial(_profile_scope, home))
         self.tools = Tools(store=self.store, supervisor=self.supervisor, ensure_supervisor=self.thread.ensure_running,
                            settings=_settings, cwd=lambda: self.cwd(), env=_secret, surface=lambda: self.surface(),
+                           session_key=_session_key,
                            paths=paths)
 
     def _on_final(self, run: dict) -> None:

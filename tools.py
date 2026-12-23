@@ -133,7 +133,8 @@ SCHEMAS: dict[str, dict] = {
 class Tools:
     def __init__(self, *, store: Store, supervisor, ensure_supervisor: Callable[[], None],
                  settings: Callable[[], dict], cwd: Callable[[], str], env: Callable[[str], str | None],
-                 surface: Callable[[], str] = lambda: "", paths: PathPolicy | None = None):
+                 surface: Callable[[], str] = lambda: "",
+                 session_key: Callable[[], str] = lambda: "", paths: PathPolicy | None = None):
         self.store = store
         self.supervisor = supervisor
         self.ensure_supervisor = ensure_supervisor
@@ -144,6 +145,8 @@ class Tools:
         # Client of the calling chat (``ctx.session_surface()``): Desktop and TUI chats get the finish
         # notice by their session key, messaging chats through the keyless route below.
         self.surface = surface
+        # Route key of the calling chat. It differs from the session id when the gateway hosts the chat.
+        self.session_key = session_key
         # Calling chat's context per run, so the finish notice of a messaging chat is injected for
         # that chat through the public keyless ``ctx.inject_message`` route (in memory only; after a
         # restart the pre_llm_call fallback delivers the summary instead).
@@ -251,6 +254,7 @@ class Tools:
                 "env": {str(k): str(v) for k, v in (args.get("env") or {}).items()},
                 "timeout_minutes": args.get("timeout_minutes"), "keep_runtime": bool(args.get("keep_runtime")),
                 "high_mem": bool(args.get("high_mem")), "source": str(source), "surface": self._surface(),
+                "session_key": self._session_key(),
             }
             name = str(args.get("name") or Path(entry).stem)[:60]
             run = self.store.create({"id": run_id, "name": name, "spec": spec, "local_dir": str(local),
@@ -322,7 +326,8 @@ class Tools:
             return _err(str(exc))
         self.store.update(run["id"], state="resuming", error=None, exit_code=None, finished_at=None,
                           endpoint=None, notified=0, session_id=session_id or run.get("session_id"),
-                          spec={**(run.get("spec") or {}), "surface": self._surface()})
+                          spec={**(run.get("spec") or {}), "surface": self._surface(),
+                                "session_key": self._session_key()})
         self.store.event(run["id"], "Manual resume requested")
         self.contexts[run["id"]] = contextvars.copy_context()
         self.ensure_supervisor()
@@ -377,10 +382,10 @@ class Tools:
     def push_notice(self, run: dict, inject: Callable[..., bool]) -> bool:
         """Best effort: queue the summary on the chat that started the run.
 
-        A Desktop or TUI chat is addressed by its session key (the stored session id), which needs
-        no saved context and so also works after a restart. Any other chat gets a keyless
-        ``inject_message`` run inside its copied context, where Hermes routes it to the calling
-        session. Needs ``plugins.entries.hermes-colab.allow_gateway_injection: true``; without it,
+        A Desktop or TUI chat is addressed by its session key (stored with the run; the session id
+        on cores that report none), which needs no saved context and so also works after a restart.
+        Any other chat gets a keyless ``inject_message`` run inside its copied context, where Hermes routes it to the
+        calling session. Needs ``plugins.entries.hermes-colab.allow_gateway_injection: true``; without it,
         or when the chat is gone, the pre_llm_call hook adds the summary to that session's next turn.
         """
         context = self.contexts.pop(run["id"], None)
@@ -390,12 +395,12 @@ class Tools:
         session = run.get("session_id")
         surface = str((run.get("spec") or {}).get("surface") or "")
         # A messaging chat names its platform; Desktop/TUI chats report a local surface or none at
-        # all (some cores leave it empty there), and their session id is their session key.
+        # all (some cores leave it empty there).
         local = bool(session) and (surface in LOCAL_SURFACES or not surface)
         delivered = False
         try:
             if local:
-                delivered = bool(inject(text, session_key=session))
+                delivered = bool(inject(text, session_key=(run.get("spec") or {}).get("session_key") or session))
             if not delivered and context is not None:
                 delivered = bool(context.run(inject, text))
         except Exception:
@@ -403,6 +408,12 @@ class Tools:
         if delivered:
             self.store.update(run["id"], notified=1)
         return delivered
+
+    def _session_key(self) -> str:
+        try:
+            return str(self.session_key() or "")
+        except Exception:
+            return ""
 
     def _surface(self) -> str:
         try:

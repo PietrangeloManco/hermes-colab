@@ -315,6 +315,22 @@ def test_desktop_notice_goes_to_the_session_key_even_after_a_restart(tmp_path):
     assert store.get(run_id)["notified"] == 1
 
 
+def test_gateway_hosted_desktop_notice_uses_the_route_key(tmp_path):
+    (tmp_path / "a.py").write_text("x")
+    store, _, tools = _tools(tmp_path)
+    tools.session_key = lambda: "agent:main:local:dm:local-1"
+    run_id = json.loads(tools.colab_run({"path": "a.py"}, session_id="local-1"))["run"]["id"]
+    tools.contexts.clear()  # the key is stored with the run, so a restart keeps it
+    seen = []
+    run = store.update(run_id, state="failed")
+    assert tools.push_notice(run, lambda text, **kw: seen.append(kw) or True)
+    tools.session_key = lambda: "agent:main:local:dm:local-2"
+    tools.colab_resume({"run": run_id}, session_id="local-2")
+    run = store.update(run_id, state="succeeded")
+    assert tools.push_notice(run, lambda text, **kw: seen.append(kw) or True)
+    assert seen == [{"session_key": "agent:main:local:dm:local-1"}, {"session_key": "agent:main:local:dm:local-2"}]
+
+
 def test_resume_from_another_chat_moves_the_notice_there(tmp_path):
     (tmp_path / "a.py").write_text("x")
     store, _, tools = _tools(tmp_path, surface="telegram")
